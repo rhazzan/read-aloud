@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReadAloud</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">R</span>
+      <div>
+        <div class="brand-name">ReadAloud</div>
+        <div class="brand-sub" id="docSub">Local reader · VoiceStudio or ElevenLabs</div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <button class="ghost" id="btnLibrary" title="Your documents">Library</button>
+      <button class="ghost" id="btnOpen">Open file</button>
+      <button class="ghost" id="btnPaste">Paste text</button>
+    </div>
+
+    <div class="topbar-right">
+      <button class="status-pill" id="statusPill" title="VoiceStudio status">
+        <span class="dot" id="statusDot"></span>
+        <span id="statusText">Checking…</span>
+      </button>
+      <button class="icon-btn" id="btnSettings" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <div class="model-banner hidden" id="modelBanner">
+    <div class="model-banner-text">
+      <strong id="modelBannerTitle">Voice model not ready</strong>
+      <p id="modelBannerMessage"></p>
+    </div>
+    <div class="model-banner-actions">
+      <div class="model-bar hidden" id="modelBannerBarWrap">
+        <div class="model-bar-fill" id="modelBannerBar"></div>
+      </div>
+      <button class="ghost small" id="btnModelCheck">Check again</button>
+      <button class="ghost small" id="btnModelPractice">Practice mode</button>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-group">
+        <label class="side-label" for="docSelect">Document</label>
+        <select id="docSelect" class="select"></select>
+      </div>
+      <div class="side-tabs">
+        <button class="side-tab active" data-tab="contents">Contents</button>
+        <button class="side-tab" data-tab="bookmarks">Bookmarks</button>
+      </div>
+      <div class="side-body" id="sideContents">
+        <div class="side-empty" id="contentsEmpty">Open a textbook or paste notes to build the chapter list.</div>
+        <nav class="toc" id="toc"></nav>
+      </div>
+      <div class="side-body hidden" id="sideBookmarks">
+        <div class="side-empty" id="bookmarksEmpty">No bookmarks yet. Press <kbd>B</kbd> while listening.</div>
+        <div id="bookmarkList" class="bookmark-list"></div>
+      </div>
+      <div class="side-foot">
+        <button class="ghost small" id="btnPronounce">Pronunciation…</button>
+        <div class="side-meta" id="sideMeta"></div>
+      </div>
+    </aside>
+
+    <main class="reader" id="reader">
+      <div class="empty-state" id="emptyState">
+        <div class="empty-card">
+          <h1>Listen to your textbooks.</h1>
+          <p class="lede">A patient teacher reading in your own voice — generated locally, cached, and resumed exactly where you stopped.</p>
+          <div class="empty-actions">
+            <button class="primary" id="emptyOpen">Open a PDF, DOCX, TXT or MD</button>
+            <button class="ghost" id="emptyPaste">Paste text</button>
+          </div>
+          <p class="hint" id="privacyNote">Everything runs on this machine. No cloud, no keys.</p>
+        </div>
+      </div>
+      <article class="paper hidden" id="content" aria-live="polite"></article>
+      <div class="generating" id="generating" hidden>
+        <span class="spinner"></span>
+        <span id="generatingText">Preparing the first sentence…</span>
+      </div>
+    </main>
+  </div>
+
+  <footer class="player" id="player">
+    <div class="transport">
+      <button class="round" id="btnPrev" title="Previous sentence (←)">◀</button>
+      <button class="play" id="btnPlay" title="Play / pause (Space)">▶</button>
+      <button class="round" id="btnNext" title="Next sentence (→)">▶|</button>
+      <button class="round subtle" id="btnRepeatSentence" title="Repeat this sentence (R)">↻</button>
+      <button class="round subtle" id="btnRepeatSection" title="Repeat this section">§↻</button>
+    </div>
+
+    <div class="now">
+      <div class="now-line">
+        <span class="now-index" id="nowIndex">—</span>
+        <span class="now-text" id="nowText">Nothing loaded yet</span>
+      </div>
+      <div class="progress"><div class="progress-bar" id="progressBar"></div></div>
+    </div>
+
+    <div class="controls">
+      <label class="ctl">
+        <span>Preset</span>
+        <select id="presetSelect" class="select small"></select>
+      </label>
+      <label class="ctl rate">
+        <span>Speed <b id="rateLabel">1.00×</b></span>
+        <input type="range" id="rateRange" min="0.6" max="1.6" step="0.05" value="1" />
+      </label>
+      <label class="ctl">
+        <span>Voice</span>
+        <select id="voiceSelect" class="select small"></select>
+      </label>
+      <button class="ghost small" id="btnMark" title="Bookmark this sentence (B)">Bookmark</button>
+      <label class="ctl sleep">
+        <span>Sleep</span>
+        <select id="sleepSelect" class="select small">
+          <option value="0">Off</option>
+          <option value="5">5 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="45">45 min</option>
+          <option value="60">60 min</option>
+        </select>
+      </label>
+      <button class="ghost small" id="btnExport">Export</button>
+      <button class="ghost small" id="btnAddWord" title="Add a word to the pronunciation dictionary">+ Word</button>
+      <span class="timer hidden" id="sleepTimer"></span>
+    </div>
+  </footer>
+
+  <div class="chip hidden" id="pronounceChip">Pronounce…</div>
+  <div class="toast-wrap" id="toasts"></div>
+
+  <!-- Paste modal -->
+  <div class="modal-wrap hidden" id="pasteModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Paste text</h2>
+        <button class="icon-btn" data-close>×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Title (optional)</span>
+          <input id="pasteTitle" placeholder="Chapter 3 — Memory" />
+        </label>
+        <label class="field">
+          <span>Text</span>
+          <textarea id="pasteText" rows="12" placeholder="Paste lecture notes, an article, or a chapter…"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" data-close>Cancel</button>
+        <button class="primary" id="pasteCreate">Add to reader</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Library modal -->
+  <div class="modal-wrap hidden" id="libraryModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Library</h2>
+        <button class="icon-btn" data-close>×</button>
+      </div>
+      <div class="modal-body" id="libraryBody"></div>
+    </div>
+  </div>
+
+  <!-- Pronunciation modal -->
+  <div class="modal-wrap hidden" id="pronounceModal">
+    <div class="modal wide">
+      <div class="modal-head">
+        <h2>Pronunciation dictionary</h2>
+        <button class="icon-btn" data-close>×</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Applied before generation. Matching is case-insensitive and whole-word. Example: <code>NASA → N A S A</code>, <code>Deisenroth → Dice-en-roth</code>.</p>
+        <div class="add-row">
+          <input id="pronWord" placeholder="Word or phrase" />
+          <span class="arrow">→</span>
+          <input id="pronSay" placeholder="How to say it" />
+          <button class="primary small" id="pronAdd">Add</button>
+        </div>
+        <div id="pronList" class="pron-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" data-close>Close</button>
+        <button class="primary" id="pronSave">Save dictionary</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export modal -->
+  <div class="modal-wrap hidden" id="exportModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>Export audio</h2>
+        <button class="icon-btn" data-close>×</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Range</span>
+          <select id="exportRange" class="select">
+            <option value="all">Whole document</option>
+            <option value="section">Current section</option>
+            <option value="from">From current position to end</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Format</span>
+          <select id="exportFormat" class="select">
+            <option value="mp3">MP3</option>
+            <option value="wav">WAV</option>
+          </select>
+        </label>
+        <div class="progress export-progress"><div class="progress-bar" id="exportBar"></div></div>
+        <p class="hint" id="exportStatus">Export runs through every chunk in order. On CPU this can take a while; cached chunks are instant.</p>
+        <a class="download hidden" id="exportDownload" download>Download file</a>
+      </div>
+      <div class="modal-foot">
+        <button class="ghost" data-close>Close</button>
+        <button class="primary" id="exportStart">Start export</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings drawer -->
+  <div class="modal-wrap hidden" id="settingsModal">
+    <div class="drawer">
+      <div class="modal-head">
+        <h2>Settings</h2>
+        <button class="icon-btn" data-close>×</button>
+      </div>
+      <div class="drawer-tabs">
+        <button class="drawer-tab active" data-panel="connection">Connection</button>
+        <button class="drawer-tab" data-panel="voice">Voice</button>
+        <button class="drawer-tab" data-panel="delivery">Delivery</button>
+        <button class="drawer-tab" data-panel="pauses">Pauses</button>
+        <button class="drawer-tab" data-panel="content">Content</button>
+        <button class="drawer-tab" data-panel="advanced">Advanced</button>
+      </div>
+      <div class="drawer-body">
+        <section class="panel active" data-panel="connection">
+          <div class="callout" id="connCallout">Checking VoiceStudio…</div>
+          <label class="field">
+            <span>Speech provider</span>
+            <select id="setProvider" class="select">
+              <option value="voicestudio">VoiceStudio — local engine</option>
+              <option value="elevenlabs">ElevenLabs — cloud API (free tier)</option>
+            </select>
+          </label>
+          <div id="vsFields">
+            <label class="field">
+              <span>Engine</span>
+              <select id="setEngine" class="select">
+                <option value="">Auto — VoiceStudio's active engine</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>VoiceStudio base URL</span>
+              <input id="setBaseUrl" placeholder="http://127.0.0.1:3900" />
+            </label>
+            <label class="check"><input type="checkbox" id="setAutoDetect" /> Auto-detect the port (reads backend.json and scans 3900–3910)</label>
+            <label class="field">
+              <span>Engine API key (only for non-loopback setups)</span>
+              <input id="setApiKey" type="password" placeholder="leave empty on localhost" />
+            </label>
+          </div>
+          <div id="elFields" class="hidden">
+            <label class="field">
+              <span>ElevenLabs API key</span>
+              <input id="setElKey" type="password" placeholder="xi-…" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <select id="setElModel" class="select">
+                <option value="eleven_multilingual_v2">eleven_multilingual_v2 — best quality</option>
+                <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 — faster, multilingual</option>
+                <option value="eleven_flash_v2_5">eleven_flash_v2_5 — fastest, lowest quota</option>
+              </select>
+            </label>
+            <p class="hint">A free key is at elevenlabs.io → profile → API keys. The key stays in data/config.json on this PC and is only used by the local server; the browser never sends it to ElevenLabs. Free tier is about 10,000 characters a month.</p>
+          </div>
+          <div class="row">
+            <button class="ghost" id="btnReconnect">Check connection</button>
+            <button class="ghost" id="btnTestVoice">Test voice</button>
+          </div>
+          <div class="callout soft" id="capabilitiesCallout"></div>
+          <div class="model-card" id="modelCard">
+            <div class="model-card-head">
+              <span class="model-card-state" id="modelCardState">Voice model</span>
+              <button class="ghost small" id="btnModelRefresh">Check</button>
+            </div>
+            <div class="model-bar" id="modelCardBarWrap">
+              <div class="model-bar-fill" id="modelCardBar"></div>
+            </div>
+            <p class="hint" id="modelCardMessage">Checking the installed voice model…</p>
+          </div>
+        </section>
+
+        <section class="panel" data-panel="voice">
+          <label class="field">
+            <span>Voice</span>
+            <select id="setVoice" class="select"></select>
+          </label>
+          <label class="field">
+            <span>Language</span>
+            <input id="setLanguage" placeholder="English" />
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Seed (fixed keeps the same voice identity)</span>
+              <input id="setSeed" type="number" placeholder="random" />
+            </label>
+            <label class="field">
+              <span>Quality steps (num_step)</span>
+              <input id="setSteps" type="number" min="1" max="128" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Guidance scale</span>
+            <input id="setGuidance" type="number" min="0.1" max="20" step="0.1" />
+          </label>
+          <p class="hint">These are real engine parameters. Higher steps sound better but take longer on CPU.</p>
+        </section>
+
+        <section class="panel" data-panel="delivery">
+          <label class="field">
+            <span>Style preset</span>
+            <div class="row">
+              <select id="setPreset" class="select"></select>
+              <button class="ghost small" id="btnApplyPreset">Apply</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Expressiveness <b id="expressLabel">0.45</b> <em class="tag">emulated</em></span>
+            <input type="range" id="setExpress" min="0" max="1" step="0.05" />
+          </label>
+          <label class="field">
+            <span>Base speed <b id="baseSpeedLabel">0.96×</b></span>
+            <input type="range" id="setBaseSpeed" min="0.7" max="1.25" step="0.01" />
+          </label>
+          <label class="check"><input type="checkbox" id="setVariation" /> Controlled variation (never sounds flat)</label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Emphasis strength</span>
+              <input type="range" id="setEmphasis" min="0" max="0.2" step="0.01" />
+            </label>
+            <label class="field">
+              <span>Question lift</span>
+              <input type="range" id="setQuestion" min="0" max="0.1" step="0.01" />
+            </label>
+          </div>
+          <div class="row">
+            <input id="presetName" placeholder="My preset name" />
+            <button class="ghost small" id="btnSavePreset">Save as preset</button>
+            <button class="ghost small danger" id="btnDeletePreset">Delete</button>
+          </div>
+          <p class="hint">Presets set speed, pauses and variation. Applying one updates the values above; you can keep editing after.</p>
+        </section>
+
+        <section class="panel" data-panel="pauses">
+          <div class="grid-2">
+            <label class="field"><span>After commas (ms) <em class="tag">text-level</em></span><input id="pauseComma" type="number" step="10" /></label>
+            <label class="field"><span>After sentences (ms)</span><input id="pauseSentence" type="number" step="10" /></label>
+            <label class="field"><span>After paragraphs (ms)</span><input id="pauseParagraph" type="number" step="10" /></label>
+            <label class="field"><span>Between bullets (ms)</span><input id="pauseBullet" type="number" step="10" /></label>
+            <label class="field"><span>Before headings (ms)</span><input id="pauseHeadingBefore" type="number" step="10" /></label>
+            <label class="field"><span>After headings (ms)</span><input id="pauseHeadingAfter" type="number" step="10" /></label>
+          </div>
+          <p class="hint">Sentence, paragraph and heading pauses are real inserted silence. Comma pauses are emulated with punctuation because chunks are generated whole.</p>
+        </section>
+
+        <section class="panel" data-panel="content">
+          <p class="side-label">Skip while cleaning</p>
+          <label class="check"><input type="checkbox" id="skipReferences" /> References / bibliography</label>
+          <label class="check"><input type="checkbox" id="skipFootnotes" /> Footnotes and endnotes</label>
+          <label class="check"><input type="checkbox" id="skipCaptions" /> Figure and table captions</label>
+          <label class="check"><input type="checkbox" id="skipTables" /> Tables</label>
+          <p class="hint">Skip options apply when a document is opened, not retroactively.</p>
+          <hr />
+          <label class="check"><input type="checkbox" id="modeStudy" /> Study mode — slow down and repeat definitions once</label>
+          <label class="check"><input type="checkbox" id="modeSkim" /> Skim mode — headings and first sentence of each paragraph</label>
+          <label class="field">
+            <span>Prefetch ahead (chunks)</span>
+            <input id="setPrefetch" type="number" min="1" max="6" />
+          </label>
+        </section>
+
+        <section class="panel" data-panel="advanced">
+          <label class="check"><input type="checkbox" id="setSilent" /> Practice mode — silent audio, no model needed</label>
+          <p class="hint">Use this to test highlighting, resume and export before the TTS model is downloaded.</p>
+          <hr />
+          <label class="check"><input type="checkbox" id="llmEnabled" /> LLM annotation pass (off by default)</label>
+          <div class="grid-2">
+            <label class="field"><span>LLM base URL</span><input id="llmBase" placeholder="http://127.0.0.1:11434/v1" /></label>
+            <label class="field"><span>Model</span><input id="llmModel" placeholder="llama3.1" /></label>
+          </div>
+          <p class="hint">Any OpenAI-compatible local endpoint. If it fails, the rule-based delivery is used unchanged.</p>
+          <hr />
+          <div class="callout soft" id="metricsCallout">Generation speed appears here after the first chunks.</div>
+          <div class="row">
+            <button class="ghost small" id="btnLogs">View log tail</button>
+          </div>
+          <pre class="logs hidden" id="logTail"></pre>
+        </section>
+      </div>
+      <div class="modal-foot">
+        <span class="save-state" id="saveState"></span>
+        <button class="ghost" data-close>Close</button>
+        <button class="primary" id="settingsSave">Save settings</button>
+      </div>
+    </div>
+  </div>
+
+  <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.markdown" hidden />
+  <script src="/static/app.js"></script>
+</body>
+</html>
