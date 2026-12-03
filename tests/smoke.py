@@ -190,6 +190,12 @@ def test_http(doc: dict) -> None:
     status, payload = http("GET", "/api/documents")
     print(f"  GET  /api/documents      -> {status} count={len(payload['documents'])}")
 
+    # The teacher must report the truth instead of pretending it can explain.
+    status, payload = http("GET", "/api/teacher")
+    print(f"  GET  /api/teacher        -> {status} state={payload.get('state')} enabled={payload.get('enabled')}")
+    assert status == 200
+    assert payload.get("state") in {"no_key", "ready", "offline"}, payload
+
     status, payload = http("GET", f"/api/documents/{doc['id']}")
     print(f"  GET  /api/documents/{{id}} -> {status} sentences={len(payload['document']['sentences'])}")
     units = payload["playback"]["units"]

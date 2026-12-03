@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import delivery, extract, store, tts
+from . import delivery, extract, store, teacher, tts
 from .audio import engine, wav_info
 from .chunker import build_document, chunk_index_for_sentence
 from .clean import clean_blocks
@@ -34,6 +34,7 @@ from .config import (
     delete_preset,
 )
 from .log import get_logger, setup_logging
+from .llm import LLMError
 
 setup_logging()
 log = get_logger("readaloud.server")
@@ -49,7 +50,11 @@ def _playback(document: dict[str, Any], mode: Optional[str] = None) -> dict[str,
     cfg = load_config()
     units = delivery.build_playback(document, cfg, mode=mode)
     for unit in units:
-        raw = f"{document.get('id')}|{unit.get('mode')}|{unit.get('i')}|{unit.get('tts_text')}|{unit.get('plan', {}).get('speed')}"
+        # The locator key must not depend on delivery settings: changing a
+        # speed slider between page load and playback would otherwise look
+        # like "this part of the document changed". The audio cache key
+        # (engine.key_for) still includes speed and voice.
+        raw = f"{document.get('id')}|{unit.get('mode')}|{unit.get('i')}|{unit.get('tts_text')}"
         unit["key"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     return {"mode": units[0]["mode"] if units else (mode or "full"), "units": units, "count": len(units)}
 
@@ -384,6 +389,67 @@ async def api_prefetch(request: Request) -> dict[str, Any]:
     _require_model()
     keys = engine.enqueue(units)
     return {"queued": keys, "count": len(keys)}
+
+
+@app.get("/api/teacher")
+def api_teacher() -> dict[str, Any]:
+    """Whether the teacher can explain, which free models exist, and the styles."""
+    return teacher.status()
+
+
+@app.post("/api/teacher/explain")
+async def api_teacher_explain(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Send a JSON object.")
+    doc_id = str(body.get("doc_id") or "")
+    try:
+        index = int(body.get("sentence_index", 0))
+    except Exception as exc:
+        raise HTTPException(400, "sentence_index must be a number.") from exc
+    try:
+        result = teacher.explain(
+            doc_id,
+            index,
+            style=str(body.get("style") or "explain"),
+            force=bool(body.get("force")),
+        )
+    except LLMError as exc:
+        raise HTTPException(exc.code, exc.message) from exc
+    # Start the speech now so it is usually ready by the time the text is read.
+    unit = teacher.aside_unit(result["text"])
+    result["audio_key"] = engine.key_for(unit)
+    engine.ensure(unit)
+    return result
+
+
+@app.get("/api/teacher/audio/{doc_id}/{key}")
+def api_teacher_audio(doc_id: str, key: str) -> Response:
+    """The spoken aside, served through the same queue and cache as the book."""
+    try:
+        text = teacher.text_for(doc_id, key)
+    except LLMError as exc:
+        raise HTTPException(exc.code, exc.message) from exc
+    unit = teacher.aside_unit(text)
+    audio = engine.padded(unit)
+    if audio is None:
+        _require_model()
+        state = engine.ensure(unit)
+        if state.get("state") == "error":
+            raise HTTPException(502, state.get("error") or "Generation failed.")
+        return JSONResponse(
+            {"state": state.get("state", "queued"), "key": key},
+            status_code=202,
+            headers={"Retry-After": "1"},
+        )
+    return Response(
+        content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.get("/api/teacher/{doc_id}/cached")
+def api_teacher_cached(doc_id: str) -> dict[str, Any]:
+    return teacher.list_cached(doc_id)
 
 
 @app.post("/api/voice/test")

@@ -164,7 +164,11 @@ class AudioEngine:
             seconds = max(0.8, len(text.split()) * 0.32)
             data = wav_bytes(frames=silence(seconds))
         else:
-            voice = tts.voice_for(cfg)
+            voice = (
+                tts.aside_voice(cfg)
+                if unit.get("mode") == "aside"
+                else tts.voice_for(cfg)
+            )
             language = str(cfg.get("voice", {}).get("language") or "English")
             data = tts.speak(
                 text,
@@ -207,6 +211,7 @@ class AudioEngine:
             "engine": cfg.get("voice_studio", {}).get("engine") or "",
             "el_model": cfg.get("elevenlabs", {}).get("model") or "",
             "el_voice": cfg.get("elevenlabs", {}).get("voice_id") or "",
+            "aside_voice": cfg.get("teacher", {}).get("voice_id") or "",
             "voice": voice.get("voice_id", "default"),
             "language": voice.get("language", "English"),
             "speed": unit.get("plan", {}).get("speed", 1.0),

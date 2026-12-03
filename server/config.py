@@ -107,12 +107,31 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "study": False,
         "skim": False,
     },
+    # Optional annotation pass for the delivery planner (off by default).
     "llm": {
         "enabled": False,
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "",
         "api_key": "",
         "timeout_s": 30,
+    },
+    # The teacher: spoken explanations of the sentence being read. Text comes
+    # from OpenRouter's free models; the speech still comes from the TTS
+    # provider above, so asides are cheap and stay on the normal queue.
+    "teacher": {
+        "enabled": True,
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "google/gemma-4-26b-a4b-it:free",
+        "api_key": "",
+        "timeout_s": 60,
+        # Sentences of surrounding text sent as context, before and after.
+        "context_before": 2,
+        "context_after": 1,
+        # Asides are read a little slower than the book itself.
+        "aside_speed": 0.94,
+        # Empty = use the same voice as the book.
+        "voice_id": "",
+        "language": "English",
     },
     "export": {
         "format": "mp3",

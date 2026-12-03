@@ -89,6 +89,24 @@
     </main>
   </div>
 
+  <aside class="teacher-aside hidden" id="teacherAside">
+    <div class="aside-head">
+      <span class="aside-badge">Teacher</span>
+      <span class="aside-what" id="asideWhat"></span>
+      <button class="icon-btn" id="btnAsideClose" title="Close (Esc)">×</button>
+    </div>
+    <p class="aside-text" id="asideText"></p>
+    <div class="aside-foot">
+      <span class="aside-meta" id="asideMeta"></span>
+      <div class="aside-actions">
+        <button class="ghost small" id="btnAsidePlay">Play again</button>
+        <button class="ghost small" id="btnAsideSimpler">Simpler</button>
+        <button class="ghost small" id="btnAsideExample">Example</button>
+        <button class="ghost small" id="btnAsideSteps">Steps</button>
+      </div>
+    </div>
+  </aside>
+
   <footer class="player" id="player">
     <div class="transport">
       <button class="round" id="btnPrev" title="Previous sentence (←)">◀</button>
@@ -96,6 +114,7 @@
       <button class="round" id="btnNext" title="Next sentence (→)">▶|</button>
       <button class="round subtle" id="btnRepeatSentence" title="Repeat this sentence (R)">↻</button>
       <button class="round subtle" id="btnRepeatSection" title="Repeat this section">§↻</button>
+      <button class="round subtle explain" id="btnExplain" title="Explain this sentence (E)">✦</button>
     </div>
 
     <div class="now">
@@ -243,6 +262,7 @@
       <div class="drawer-tabs">
         <button class="drawer-tab active" data-panel="connection">Connection</button>
         <button class="drawer-tab" data-panel="voice">Voice</button>
+        <button class="drawer-tab" data-panel="teacher">Teacher</button>
         <button class="drawer-tab" data-panel="delivery">Delivery</button>
         <button class="drawer-tab" data-panel="pauses">Pauses</button>
         <button class="drawer-tab" data-panel="content">Content</button>
@@ -331,6 +351,38 @@
             <input id="setGuidance" type="number" min="0.1" max="20" step="0.1" />
           </label>
           <p class="hint">These are real engine parameters. Higher steps sound better but take longer on CPU.</p>
+        </section>
+
+        <section class="panel" data-panel="teacher">
+          <div class="callout" id="teacherCallout">Checking OpenRouter…</div>
+          <label class="check"><input type="checkbox" id="setTeacherEnabled" /> Teacher — explain sentences while they are read</label>
+          <label class="field">
+            <span>OpenRouter API key</span>
+            <input id="setTeacherKey" type="password" placeholder="sk-or-v1-…" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Free model</span>
+            <select id="setTeacherModel" class="select">
+              <option value="">Loading free models…</option>
+            </select>
+          </label>
+          <div class="row">
+            <button class="ghost small" id="btnTeacherRefresh">Refresh free models</button>
+            <button class="ghost small" id="btnTeacherTest">Test explanation</button>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Aside speed <b id="asideSpeedLabel">0.94×</b></span>
+              <input type="range" id="setAsideSpeed" min="0.7" max="1.2" step="0.01" />
+            </label>
+            <label class="field">
+              <span>Voice for asides</span>
+              <select id="setAsideVoice" class="select"></select>
+            </label>
+          </div>
+          <p class="hint">Explanation text comes from a free OpenRouter model; the speech still comes from your voice engine, so the ElevenLabs quota is only used if that is your provider. Explanations are cached per document — asking twice costs nothing. Free keys: openrouter.ai → Keys.</p>
+          <p class="hint">The teacher is told to stay inside what the passage says and to admit when the book does not explain something. It can still be wrong — check anything important.</p>
+          <div class="callout soft hidden" id="teacherTestBox"></div>
         </section>
 
         <section class="panel" data-panel="delivery">

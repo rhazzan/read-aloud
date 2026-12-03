@@ -19,6 +19,9 @@ const state = {
   presets: {},
   activePreset: 'teacher',
   unitStartedAt: 0,
+  teacher: null,
+  aside: null,
+  asideUrls: new Map(),
 };
 
 const audio = new Audio();
@@ -364,6 +367,7 @@ function fillVoices(voices) {
     const want = current || cfgVoice || 'default';
     if (options.some((o) => o.value === want)) target.value = want;
   }
+  fillAsideVoices();
 }
 
 /* -------------------------------------------------------------- documents */
@@ -674,6 +678,8 @@ function stopPlayback() {
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
+  asideAudio.pause();
+  state.aside = null;
   setPlaying(false);
   $('#generating').hidden = true;
 }
@@ -732,6 +738,11 @@ async function ensureAudio(unitIndex, token) {
 
 async function playUnit(unitIndex, { restart = true } = {}) {
   if (!state.doc) return;
+  if (state.aside) {
+    // Moving through the book cancels the teacher's planned return.
+    asideAudio.pause();
+    state.aside = null;
+  }
   if (unitIndex < 0 || unitIndex >= state.units.length) {
     stopPlayback();
     toast('Reached the end of the document.', 'ok');
@@ -820,6 +831,14 @@ function togglePlay() {
     toast('Open a document first.');
     return;
   }
+  if (state.aside?.active) {
+    if (asideAudio.paused) asideAudio.play().then(() => setPlaying(true)).catch(() => {});
+    else {
+      asideAudio.pause();
+      setPlaying(false);
+    }
+    return;
+  }
   if (audio.paused) {
     if (audio.src && audio.currentTime > 0 && audio.currentTime < (audio.duration || 0) - 0.2) {
       audio.play().then(() => setPlaying(true)).catch(() => playUnit(state.index));
@@ -865,6 +884,236 @@ function setSleepTimer(minutes) {
   tick();
   state.sleepTimerId = setInterval(tick, 1000);
 }
+
+/* ------------------------------------------------------------------ teacher */
+
+const asideAudio = new Audio();
+asideAudio.preload = 'auto';
+
+function renderTeacher(status) {
+  state.teacher = status || null;
+  const box = $('#teacherCallout');
+  if (box) {
+    box.className = status?.connected ? 'callout soft' : 'callout';
+    box.textContent = status?.message || 'Teacher status unknown.';
+  }
+  const enabled = $('#setTeacherEnabled');
+  if (enabled) enabled.checked = status?.enabled !== false;
+  fillTeacherModels(status?.models || []);
+  fillAsideVoices();
+  const btn = $('#btnExplain');
+  if (btn) btn.classList.toggle('hidden', status?.enabled === false);
+}
+
+async function refreshTeacher(force = false) {
+  try {
+    const status = await api(`/api/teacher${force ? '?refresh=true' : ''}`);
+    renderTeacher(status);
+    return status;
+  } catch (err) {
+    const box = $('#teacherCallout');
+    if (box) box.textContent = err.message;
+    return null;
+  }
+}
+
+function fillTeacherModels(models) {
+  const select = $('#setTeacherModel');
+  if (!select) return;
+  const cfgModel =
+    state.settings?.config?.teacher?.model || 'google/gemma-4-26b-a4b-it:free';
+  const current = select.value || cfgModel;
+  select.innerHTML = '';
+  const rows = models.length
+    ? models
+    : [{ id: cfgModel, name: `${cfgModel} (not verified)` }];
+  for (const model of rows) {
+    const el = document.createElement('option');
+    el.value = model.id;
+    const bits = [model.name && model.name !== model.id ? model.name : model.id];
+    if (model.context) bits.push(`${Math.round(model.context / 1000)}k ctx`);
+    el.textContent = bits.join(' · ');
+    select.appendChild(el);
+  }
+  if (current && !rows.some((m) => m.id === current)) {
+    const el = document.createElement('option');
+    el.value = current;
+    el.textContent = `${current} (not in the free list)`;
+    select.appendChild(el);
+  }
+  select.value = current;
+}
+
+function fillAsideVoices() {
+  const select = $('#setAsideVoice');
+  if (!select) return;
+  const current = state.settings?.config?.teacher?.voice_id || '';
+  select.innerHTML = '';
+  const same = document.createElement('option');
+  same.value = '';
+  same.textContent = 'Same voice as the book';
+  select.appendChild(same);
+  for (const option of state.voiceOptions || []) {
+    if (!option.value || option.value === 'default') continue;
+    const el = document.createElement('option');
+    el.value = option.value;
+    el.textContent = option.label;
+    select.appendChild(el);
+  }
+  if (current && !Array.from(select.options).some((o) => o.value === current)) {
+    const el = document.createElement('option');
+    el.value = current;
+    el.textContent = current;
+    select.appendChild(el);
+  }
+  select.value = current;
+}
+
+function showAside(data) {
+  const panel = $('#teacherAside');
+  if (!panel) return;
+  $('#asideText').textContent = data.text || '';
+  const label = state.teacher?.styles?.find((s) => s.id === (data.style || 'explain'))?.label;
+  const heading = data.heading ? `${data.heading} · ` : '';
+  $('#asideWhat').textContent = `${heading}${data.sentence || ''}`;
+  const bits = [];
+  if (label) bits.push(label);
+  if (data.model) bits.push(data.model.replace(':free', ' · free'));
+  if (data.cached) bits.push('from cache');
+  else if (data.took_s) bits.push(`${data.took_s}s`);
+  $('#asideMeta').textContent = bits.join(' · ');
+  panel.classList.remove('hidden');
+}
+
+function hideAside() {
+  $('#teacherAside')?.classList.add('hidden');
+}
+
+function stopAside({ resume = true } = {}) {
+  const info = state.aside;
+  asideAudio.pause();
+  if (!info) return;
+  info.active = false;
+  if (!resume || !info.wasPlaying) {
+    state.aside = null;
+    return;
+  }
+  state.aside = null;
+  if (state.index !== info.resumeIndex) {
+    playUnit(info.resumeIndex);
+    return;
+  }
+  audio.currentTime = info.resumeAt || 0;
+  audio.play().then(() => setPlaying(true)).catch(() => playUnit(info.resumeIndex));
+}
+
+async function fetchAsideAudio(docId, key) {
+  const cacheKey = `${docId}/${key}`;
+  if (state.asideUrls?.has(cacheKey)) return state.asideUrls.get(cacheKey);
+  const started = Date.now();
+  for (;;) {
+    const res = await fetch(`/api/teacher/audio/${docId}/${key}`);
+    if (res.status === 202) {
+      if (Date.now() - started > 180000) {
+        throw new Error('The teacher audio is still generating. Try again in a moment.');
+      }
+      await sleep(500);
+      continue;
+    }
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(detail || `Could not play the explanation (${res.status}).`);
+    }
+    const blob = await res.blob();
+    if (!blob.size) throw new Error('The teacher returned an empty audio file.');
+    const url = URL.createObjectURL(blob);
+    state.asideUrls = state.asideUrls || new Map();
+    state.asideUrls.set(cacheKey, url);
+    return url;
+  }
+}
+
+async function playAside(data) {
+  const docId = state.doc.id;
+  const url = await fetchAsideAudio(docId, data.key);
+  const wasPlaying = !audio.paused;
+  const resumeAt = audio.currentTime;
+  const resumeIndex = state.index;
+  audio.pause();
+  state.aside = {
+    ...data,
+    url,
+    wasPlaying,
+    resumeAt,
+    resumeIndex,
+    active: true,
+  };
+  if (asideAudio.src !== url) asideAudio.src = url;
+  asideAudio.currentTime = 0;
+  asideAudio.playbackRate = Number($('#rateRange').value) || 1;
+  setPlaying(true);
+  await asideAudio.play().catch(() => {});
+}
+
+async function requestExplanation({ style = 'explain', force = false } = {}) {
+  if (!state.doc) {
+    toast('Open a document first, then press Explain.');
+    return;
+  }
+  const sentenceIndex = activeSentenceIndex();
+  if (sentenceIndex === null) {
+    toast('There is no sentence to explain here.');
+    return;
+  }
+  const btn = $('#btnExplain');
+  btn?.classList.add('busy');
+  try {
+    const data = await api('/api/teacher/explain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        doc_id: state.doc.id,
+        sentence_index: sentenceIndex,
+        style,
+        force,
+      }),
+    });
+    showAside(data);
+    await playAside(data);
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn?.classList.remove('busy');
+  }
+}
+
+asideAudio.addEventListener('ended', () => {
+  const info = state.aside;
+  if (!info) return;
+  info.active = false;
+  if (!info.wasPlaying) {
+    setPlaying(false);
+    return;
+  }
+  state.aside = null;
+  if (state.index !== info.resumeIndex) {
+    playUnit(info.resumeIndex);
+    return;
+  }
+  audio.currentTime = info.resumeAt || 0;
+  audio.play().then(() => setPlaying(true)).catch(() => playUnit(info.resumeIndex));
+});
+
+asideAudio.addEventListener('error', () => {
+  if (asideAudio.src) toast('Could not play the explanation audio.', 'error');
+});
+
 
 /* ------------------------------------------------------------------ setup */
 
@@ -951,6 +1200,16 @@ function fillSettingsForm(cfg) {
   $('#llmBase').value = llm.base_url || '';
   $('#llmModel').value = llm.model || '';
   $('#setSilent').checked = !!dev.silent_audio;
+
+  const teacher = cfg.teacher || {};
+  $('#setTeacherEnabled').checked = teacher.enabled !== false;
+  $('#setTeacherKey').value = teacher.api_key || '';
+  $('#setAsideSpeed').value = teacher.aside_speed ?? 0.94;
+  $('#asideSpeedLabel').textContent = `${Number($('#setAsideSpeed').value).toFixed(2)}×`;
+  fillTeacherModels(state.teacher?.models || []);
+  if (teacher.model) $('#setTeacherModel').value = teacher.model;
+  fillAsideVoices();
+  if (teacher.voice_id) $('#setAsideVoice').value = teacher.voice_id;
 
   if (state.voiceOptions.length) {
     const cfg = state.settings?.config || {};
@@ -1062,6 +1321,13 @@ function collectSettingsPatch() {
       base_url: $('#llmBase').value.trim(),
       model: $('#llmModel').value.trim(),
     },
+    teacher: {
+      enabled: $('#setTeacherEnabled').checked,
+      api_key: $('#setTeacherKey').value.trim(),
+      model: $('#setTeacherModel').value || 'google/gemma-4-26b-a4b-it:free',
+      aside_speed: Number($('#setAsideSpeed').value) || 0.94,
+      voice_id: $('#setAsideVoice').value || '',
+    },
     dev: {
       silent_audio: $('#setSilent').checked,
     },
@@ -1081,8 +1347,10 @@ async function saveSettings() {
     state.settings = { ...state.settings, config: data.config };
     note.textContent = 'Saved';
     setTimeout(() => (note.textContent = ''), 1800);
+    fillAsideVoices();
     if (state.doc) await reloadPlayback();
     await refreshStatus();
+    await refreshTeacher();
   } catch (err) {
     note.textContent = '';
     toast(err.message, 'error');
@@ -1341,9 +1609,56 @@ function bind() {
     });
   });
 
+  $('#btnExplain').onclick = () => requestExplanation({ style: 'explain' });
+  $('#btnAsideClose').onclick = () => {
+    hideAside();
+    stopAside({ resume: true });
+  };
+  $('#btnAsidePlay').onclick = async () => {
+    if (!state.aside) return;
+    asideAudio.currentTime = 0;
+    setPlaying(true);
+    await asideAudio.play().catch(() => {});
+  };
+  $('#btnAsideSimpler').onclick = () => requestExplanation({ style: 'simpler' });
+  $('#btnAsideExample').onclick = () => requestExplanation({ style: 'example' });
+  $('#btnAsideSteps').onclick = () => requestExplanation({ style: 'steps' });
+
+  $('#btnTeacherRefresh').onclick = async () => {
+    const status = await refreshTeacher(true);
+    if (status?.connected) toast('Free model list refreshed.', 'ok');
+  };
+  $('#btnTeacherTest').onclick = async () => {
+    const box = $('#teacherTestBox');
+    box.classList.remove('hidden');
+    box.textContent = 'Asking the teacher…';
+    if (!state.doc) {
+      box.textContent = 'Open a document first, then test on one of its sentences.';
+      return;
+    }
+    try {
+      const data = await api('/api/teacher/explain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          doc_id: state.doc.id,
+          sentence_index: activeSentenceIndex() ?? 0,
+          style: 'explain',
+        }),
+      });
+      box.textContent = `${data.text} — ${data.model}${data.cached ? ' (cached)' : ''}`;
+    } catch (err) {
+      box.textContent = err.message;
+    }
+  };
+  $('#setAsideSpeed').oninput = () => {
+    $('#asideSpeedLabel').textContent = `${Number($('#setAsideSpeed').value).toFixed(2)}×`;
+  };
+
   $('#btnSettings').onclick = async () => {
     await loadSettings();
     await refreshStatus();
+    await refreshTeacher();
     openModal('settingsModal');
   };
 
@@ -1662,6 +1977,13 @@ function bind() {
       playUnit(Math.max(0, state.index - 1));
     } else if (key === 'r') {
       playUnit(state.index);
+    } else if (key === 'e') {
+      requestExplanation({ style: 'explain' });
+    } else if (key === 'escape') {
+      if (!$('#teacherAside')?.classList.contains('hidden')) {
+        hideAside();
+        stopAside({ resume: true });
+      }
     } else if (key === 'b') {
       $('#btnMark').click();
     } else if (key === 's') {
@@ -1695,6 +2017,7 @@ async function boot() {
   refreshStatus();
   await loadSettings();
   await loadLibrary();
+  refreshTeacher();
   setInterval(refreshStatus, 20000);
 }
 

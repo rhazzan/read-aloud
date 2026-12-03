@@ -65,6 +65,15 @@ def voice_for(cfg: Optional[dict[str, Any]] = None) -> str:
     return str(cfg.get("voice", {}).get("voice_id") or "default")
 
 
+def aside_voice(cfg: Optional[dict[str, Any]] = None) -> str:
+    """The teacher's voice, or the book's voice when none is chosen."""
+    cfg = cfg or load_config()
+    chosen = str((cfg.get("teacher") or {}).get("voice_id") or "").strip()
+    if chosen and chosen.lower() not in ("default", "same"):
+        return chosen
+    return voice_for(cfg)
+
+
 def speak(
     text: str,
     *,
