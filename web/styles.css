@@ -418,6 +418,120 @@ code { background: var(--paper-2); padding: 1px 5px; border-radius: 4px; font-si
 
 kbd { background: var(--paper-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: 11px; font-family: var(--sans); }
 
+/* ---------- study guide (explain mode) ---------- */
+.study-guide {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: auto;
+  padding: 30px 44px 130px;
+  background: var(--paper);
+}
+.guide-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  max-width: 880px;
+  margin: 0 auto;
+}
+.guide-heading h2 {
+  margin: 3px 0 5px;
+  font-family: var(--sans);
+  font-size: 25px;
+  letter-spacing: -0.02em;
+}
+.guide-kicker {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--accent);
+}
+.guide-sub { margin: 0; font-size: 12.5px; color: var(--ink-faint); }
+.guide-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.guide-progress {
+  max-width: 880px;
+  margin: 14px auto 0;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  overflow: hidden;
+}
+.guide-progress-fill {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.35s ease;
+}
+.guide-list {
+  max-width: 880px;
+  margin: 18px auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.guide-part {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fffdf8;
+  padding: 14px 16px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.guide-part.current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(180, 82, 44, 0.14);
+}
+.guide-part header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.guide-part-title { min-width: 0; }
+.guide-part-title h3 {
+  margin: 3px 0 0;
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guide-part-num {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.guide-part-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.guide-chip { font-size: 11.5px; color: var(--ink-faint); white-space: nowrap; }
+.guide-part.ready .guide-chip { color: var(--green); }
+.guide-part.failed .guide-chip { color: var(--red); }
+.guide-answer {
+  margin: 12px 0 0;
+  font-family: var(--serif);
+  font-size: 16.5px;
+  line-height: 1.68;
+  color: var(--ink);
+}
+.guide-source { margin-top: 11px; font-size: 12.5px; color: var(--ink-soft); }
+.guide-source summary { cursor: pointer; color: var(--ink-faint); }
+.guide-source p { margin: 8px 0 0; line-height: 1.62; }
+.guide-source p,
+.guide-answer { white-space: pre-wrap; }
+.guide-empty {
+  padding: 26px 4px;
+  color: var(--ink-faint);
+  font-size: 13.5px;
+}
+
+@media (max-width: 860px) {
+  .study-guide { padding: 20px 16px 130px; }
+  .guide-part header { flex-direction: column; }
+}
+
+
 @media (max-width: 1320px) {
   .controls .ctl.sleep, .controls #btnMark, .controls #btnAddWord { display: none; }
   .now { min-width: 140px; }

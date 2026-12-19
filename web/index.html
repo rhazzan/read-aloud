@@ -70,6 +70,24 @@
     </aside>
 
     <main class="reader" id="reader">
+      <section class="study-guide hidden" id="studyGuide" aria-label="Study guide">
+        <div class="guide-bar">
+          <div class="guide-heading">
+            <span class="guide-kicker">Study guide</span>
+            <h2 id="guideHeadline">Study guide</h2>
+            <p class="guide-sub" id="guideSub">The teacher walks through the whole book, part by part.</p>
+          </div>
+          <div class="guide-actions">
+            <button class="primary small" id="btnGuideAll">Explain all parts</button>
+            <button class="ghost small" id="btnGuidePlay">Play lecture</button>
+            <button class="ghost small" id="btnGuideClose">Read the book</button>
+          </div>
+        </div>
+        <div class="guide-progress hidden" id="guideProgressWrap">
+          <div class="guide-progress-fill" id="guideProgress"></div>
+        </div>
+        <div class="guide-list" id="guideList"></div>
+      </section>
       <div class="empty-state" id="emptyState">
         <div class="empty-card">
           <h1>Listen to your textbooks.</h1>
@@ -115,6 +133,14 @@
       <button class="round subtle" id="btnRepeatSentence" title="Repeat this sentence (R)">↻</button>
       <button class="round subtle" id="btnRepeatSection" title="Repeat this section">§↻</button>
       <button class="round subtle explain" id="btnExplain" title="Explain this sentence (E)">✦</button>
+    </div>
+    <div class="mode-selector">
+      <span class="mode-label">Mode: </span>
+      <select id="modeSelect" class="select small">
+        <option value="silent">Silent</option>
+        <option value="readalong">Read-along</option>
+        <option value="explain">Explain</option>
+      </select>
     </div>
 
     <div class="now">

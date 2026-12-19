@@ -43,6 +43,20 @@ WEB_DIR = APP_DIR / "web"
 app = FastAPI(title="ReadAloud", version="0.1.0")
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
+
+@app.middleware("http")
+async def _revalidate_assets(request: Request, call_next):
+    """Always revalidate static files.
+
+    There is no build step, so a cached app.js from an older run would keep
+    serving old behaviour until the browser decides its copy expired. The
+    files are small and the ETag still turns most revalidations into a 304.
+    """
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 SUPPORTED = {".pdf", ".docx", ".txt", ".md", ".markdown"}
 
 
@@ -88,7 +102,19 @@ def _document_payload(document: dict[str, Any], mode: Optional[str] = None) -> d
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
+    """Serve the app shell with asset URLs stamped by file mtime.
+
+    There is no build step, so without the stamp a browser that cached an old
+    app.js would keep running old behaviour until its heuristic cache expired.
+    """
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    for asset in ("app.js", "styles.css"):
+        try:
+            stamp = int((WEB_DIR / asset).stat().st_mtime)
+        except OSError:
+            continue
+        html = html.replace(f"/static/{asset}", f"/static/{asset}?v={stamp}")
+    return HTMLResponse(html)
 
 
 def _require_model() -> None:
@@ -450,6 +476,40 @@ def api_teacher_audio(doc_id: str, key: str) -> Response:
 @app.get("/api/teacher/{doc_id}/cached")
 def api_teacher_cached(doc_id: str) -> dict[str, Any]:
     return teacher.list_cached(doc_id)
+
+
+@app.get("/api/teacher/{doc_id}/outline")
+def api_teacher_outline(doc_id: str) -> dict[str, Any]:
+    """The whole-book study guide: every part, and what is already explained."""
+    try:
+        return teacher.outline(doc_id)
+    except LLMError as exc:
+        raise HTTPException(exc.code, exc.message) from exc
+
+
+@app.post("/api/teacher/lecture")
+async def api_teacher_lecture(request: Request) -> dict[str, Any]:
+    """Explain one whole part of the book, ready to be spoken."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Send a JSON object.")
+    try:
+        part_index = int(body.get("part_index", 0))
+    except Exception as exc:
+        raise HTTPException(400, "part_index must be a number.") from exc
+    try:
+        result = teacher.lecture(
+            str(body.get("doc_id") or ""),
+            part_index,
+            force=bool(body.get("force")),
+        )
+    except LLMError as exc:
+        raise HTTPException(exc.code, exc.message) from exc
+    # Start the speech now so it is usually ready by the time the part plays.
+    unit = teacher.aside_unit(result["text"])
+    result["audio_key"] = engine.key_for(unit)
+    engine.ensure(unit)
+    return result
 
 
 @app.post("/api/voice/test")

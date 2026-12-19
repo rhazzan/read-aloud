@@ -31,25 +31,46 @@ DEFAULT_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "google/gemma-4-26b-a4b-it:free"
 FALLBACK_MODEL = "openrouter/free"
 
+# Bumped whenever the prompt or the parser changes. It is part of the cache
+# key, so explanations written by an older, worse prompt are never reused.
+PROMPT_VERSION = 3
+
+# Below this many billion parameters, free models cannot hold a teaching task
+# together: they echo the prompt, number their own words, or answer with their
+# chain of thought. They are hidden from the picker.
+MIN_PARAMS_B = 3.0
+
 _MODEL_CACHE: dict[str, Any] = {"at": 0.0, "payload": None}
 _MODEL_TTL_S = 600.0
 
+# style -> (task, minimum words, maximum words)
 STYLE_INSTRUCTIONS = {
     "explain": (
-        "Explain this sentence so a first-year university student understands it. "
-        "Say what it means and why it matters in this section."
+        "Explain what this sentence means and why it matters in this part of the book.",
+        70,
+        110,
     ),
     "simpler": (
-        "Explain it again more simply, as if the student is stuck. Use everyday words "
-        "and one short, concrete analogy."
+        "Say the same thing again in everyday words, with one short, concrete analogy.",
+        45,
+        80,
     ),
     "example": (
-        "Give one concrete, realistic example that makes this sentence understandable. "
-        "Keep it short and tie it back to the sentence."
+        "Give one concrete, realistic example that makes this sentence clear.",
+        45,
+        80,
     ),
     "steps": (
-        "Break the idea into two or three steps. Start with 'First', then 'Then', "
-        "then 'Finally', and keep each step to one short sentence."
+        "Break the idea into two or three steps, in the order a student should follow.",
+        50,
+        90,
+    ),
+    "walkthrough": (
+        "Teach this whole part of the book. Say what it is about, walk through its "
+        "main points in order, and explain why they matter. Do not skip the middle: "
+        "the student is following the page and needs the thread of the argument.",
+        150,
+        240,
     ),
 }
 
@@ -89,7 +110,13 @@ def _base(cfg: Optional[dict[str, Any]] = None) -> str:
 
 def _model(cfg: Optional[dict[str, Any]] = None) -> str:
     cfg = cfg or load_config()
-    return str(_settings(cfg).get("model") or DEFAULT_MODEL).strip()
+    chosen = str(_settings(cfg).get("model") or DEFAULT_MODEL).strip()
+    # Sub-3B free models cannot hold a teaching task together; they answer with
+    # their own reasoning. A leftover choice from the picker is upgraded.
+    if 0 < _params_billions(chosen) < MIN_PARAMS_B:
+        log.info("model %s is too small to teach; using %s", chosen, DEFAULT_MODEL)
+        return DEFAULT_MODEL
+    return chosen
 
 
 def _call(
@@ -138,17 +165,19 @@ def _call(
         text = str(detail)[:300]
         if exc.code == 401:
             raise LLMError(
-                "OpenRouter rejected the key. Create a new one at openrouter.ai → Keys."
+                "OpenRouter rejected the key. Create a new one at openrouter.ai → Keys.",
+                code=401,
             ) from exc
         if exc.code == 402:
-            raise LLMError("OpenRouter says this key has no credit left.") from exc
+            raise LLMError("OpenRouter says this key has no credit left.", code=402) from exc
         if exc.code == 429:
             raise LLMError(
                 "OpenRouter is rate-limiting this free model. Wait a few seconds, "
-                "or choose another free model in Settings → Teacher."
+                "or choose another free model in Settings → Teacher.",
+                code=429,
             ) from exc
         if exc.code == 404:
-            raise LLMError(f"That model is not available on OpenRouter: {text}") from exc
+            raise LLMError(f"That model is not available on OpenRouter: {text}", code=404) from exc
         raise LLMError(f"OpenRouter error {exc.code}: {text}") from exc
     except urllib.error.URLError as exc:
         raise LLMError(f"Could not reach OpenRouter ({exc.reason}).") from exc
@@ -156,8 +185,15 @@ def _call(
         raise LLMError("OpenRouter took too long to answer. Try again.") from exc
 
 
+def _params_billions(model_id: str) -> float:
+    """Rough parameter count read from a model id ("gemma-3-27b-it" -> 27)."""
+    name = str(model_id or "").split(":")[0]
+    sizes = re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)\s*b(?=[\b\-]|$)", name, re.I)
+    return max((float(size) for size in sizes), default=0.0)
+
+
 def models(force: bool = False) -> list[dict[str, Any]]:
-    """Every free text model OpenRouter currently offers."""
+    """Every free text model OpenRouter currently offers, biggest first."""
     now = time.time()
     if not force and _MODEL_CACHE["payload"] is not None and now - _MODEL_CACHE["at"] < _MODEL_TTL_S:
         return list(_MODEL_CACHE["payload"])
@@ -183,9 +219,14 @@ def models(force: bool = False) -> list[dict[str, Any]]:
                 "id": model_id,
                 "name": entry.get("name") or model_id,
                 "context": entry.get("context_length"),
+                "params": _params_billions(model_id),
             }
         )
-    rows.sort(key=lambda row: row["id"])
+    # Tiny free models are the ones that answer with their own reasoning. Keep
+    # them out of the picker, but never return an empty list because of it.
+    usable = [row for row in rows if not row["params"] or row["params"] >= MIN_PARAMS_B]
+    rows = usable or rows
+    rows.sort(key=lambda row: (-(row["params"] or 0), row["id"]))
     _MODEL_CACHE.update({"at": now, "payload": rows})
     return list(rows)
 
@@ -229,31 +270,99 @@ def readiness(force: bool = False) -> dict[str, Any]:
     return payload
 
 
+_SYSTEM = (
+    "You are a teacher talking out loud to one student. The student is listening, "
+    "not reading, so write the way people speak: plain sentences, no lists, no "
+    "headings, no markdown, no stage directions. Explain only what the passage "
+    "says. When the book leaves something unexplained, say so plainly instead of "
+    "inventing a reason. Begin speaking immediately: the first word of your reply "
+    "is already part of the explanation."
+)
+
+# Free models rate-limit per model, not per account, so a short ladder finds a
+# working one without sending the student to Settings every time.
+RETRY_MODELS = (
+    DEFAULT_MODEL,
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    FALLBACK_MODEL,
+)
+
+# Sentences a model says to itself while working out the answer. Any of these in
+# a finished reply means we were handed the reasoning trace, not the lesson.
+_META_PATTERNS = (
+    r"\bword count\b",
+    r"\bdid i use\b",
+    r"\bthe instructions?\b",
+    r"\bthe requirements?\b",
+    r"\bneed to check\b",
+    r"\blet me check\b",
+    r"\bthe response should\b",
+    r"\btotal words?\b",
+    r"\bwithin \d+ words\b",
+    r"\bthe user wants\b",
+    r"\bmy (?:answer|reply)\b",
+    r"\bwe need to\b",
+)
+
+
+def _meta_score(text: str) -> int:
+    return sum(1 for pattern in _META_PATTERNS if re.search(pattern, text or "", re.I))
+
+
 def _clean(text: str) -> str:
     text = (text or "").strip()
-    # Models often prepend a conversational opener even when told not to.
-    text = re.sub(r"^(sure|certainly|of course|here'?s?[^.]*\.)\s*", "", text, flags=re.I)
-    # Strip reasoning leakage from free models.
-    text = re.sub(r"^(We need to|Here'?s? an?|The response|Okay,|Let me|Thinking:|Reasoning:).*?[\.\n]", "", text, flags=re.I)
-    # Strip meta-commentary.
-    text = re.sub(r"^(Section:|Passage:|Sentence to explain:|Task:).*?[\.\n]", "", text, flags=re.I)
-    # If it's still the raw reasoning trace, try to extract the actual explanation.
-    # Reasoning traces often end with the actual answer after "Draft:" or the last paragraph.
-    if len(text) > 300:
-        # Split into paragraphs and take the last substantial one.
-        paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
-        for para in reversed(paragraphs):
-            if 40 <= len(para) <= 800 and not para.lower().startswith(("key points", "word count", "draft:", "let's draft", "count words")):
-                text = para
-                break
-    # Also try to extract from "explanation:" patterns
-    if "explanation:" in text.lower():
-        parts = re.split(r"explanation:\s*", text, flags=re.I)
-        if len(parts) > 1:
-            text = parts[-1]
+    text = re.sub(r"\[\d+\]", "", text)
     text = re.sub(r"[*_#`>]+", "", text)
+    # Tiny models dribble counters between words: "In(1) this2 part3 of4".
+    # Only touch it when the pattern is dense, so real numbers survive.
+    if len(re.findall(r"(?<=[A-Za-z])\(?\d+\)?(?=[\s.,;:!?]|$)", text)) >= 5:
+        text = re.sub(r"(?<=[A-Za-z])\(?\d+\)?(?=[\s.,;:!?]|$)", "", text)
+    # A label the model put in front of the answer ("Explanation: ...").
+    text = re.sub(r"^(explanation|answer|response|teacher)\s*[:\-—]\s*", "", text, flags=re.I)
+    text = re.sub(r'^["“\']|["”\']$', "", text.strip())
     text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+def _user_prompt(
+    text: str,
+    *,
+    context: str = "",
+    heading: str = "",
+    style: str = "explain",
+) -> str:
+    instruction, low, high = STYLE_INSTRUCTIONS.get(style) or STYLE_INSTRUCTIONS["explain"]
+    blocks: list[str] = []
+    if heading:
+        blocks.append(f"Section: {heading}")
+    if style == "walkthrough":
+        blocks.append(f"Part of the book:\n{text}")
+    else:
+        if context:
+            blocks.append(f"Surrounding passage:\n{context}")
+        blocks.append(f"Sentence:\n{text}")
+    task = instruction[0].lower() + instruction[1:]
+    blocks.append(f"Now {task} Speak for {low} to {high} words.")
+    return "\n\n".join(blocks)
+
+
+def _complete(model: str, messages: list[dict[str, str]], wait: float) -> str:
+    body = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.4,
+        "max_tokens": 900,
+        # Without this, reasoning models hand back their whole chain of thought
+        # and it used to be read aloud as the explanation.
+        "reasoning": {"exclude": True},
+        "include_reasoning": False,
+    }
+    data = _call("POST", "/chat/completions", payload=body, timeout=wait)
+    choices = (data or {}).get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    return str(message.get("content") or "")
 
 
 def explain(
@@ -265,61 +374,53 @@ def explain(
     model: Optional[str] = None,
     timeout: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Return a short spoken explanation of one sentence."""
+    """Return spoken teaching text for one sentence or one part of a book."""
     cfg = load_config()
     chosen = (model or _model(cfg)).strip()
-    instruction = STYLE_INSTRUCTIONS.get(style) or STYLE_INSTRUCTIONS["explain"]
-    system = (
-        "You are a patient first-year university tutor. The student is listening to "
-        "a textbook through text-to-speech and cannot see the page, so write spoken "
-        "English only: no markdown, no bullet characters, no headings, no lists. "
-        "Answer in 70 to 110 words. Define every technical term you use. Stay strictly "
-        "with what the passage says: if it does not explain why something is true, say "
-        "the book does not explain it here instead of inventing a reason.\n\n"
-        "CRITICAL: Output ONLY the final explanation. No reasoning. No analysis. "
-        "No plan. No meta-commentary. Do not say 'Here is' or 'I will'. "
-        "Just the explanation text, ready to be spoken aloud."
-    )
-    parts = []
-    if heading:
-        parts.append(f"Section: {heading}")
-    if context:
-        parts.append(f"Passage: {context}")
-    parts.append(f"Sentence to explain: {sentence}")
-    parts.append(f"Task: {instruction}")
-    user = "\n\n".join(parts)
-
-    body = {
-        "model": chosen,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0.3,
-        "max_tokens": 2000,
-    }
     wait = float(timeout or _settings(cfg).get("timeout_s") or 60)
-    try:
-        data = _call("POST", "/chat/completions", payload=body, timeout=wait)
-    except LLMError as exc:
-        # Free models come and go; let OpenRouter pick a working one.
-        if chosen != FALLBACK_MODEL and exc.code in (404, 429, 503):
-            log.info("model %s unavailable (%s); retrying with %s", chosen, exc.code, FALLBACK_MODEL)
-            body["model"] = FALLBACK_MODEL
-            data = _call("POST", "/chat/completions", payload=body, timeout=wait)
-            chosen = FALLBACK_MODEL
-        else:
+    messages = [
+        {"role": "system", "content": _SYSTEM},
+        {
+            "role": "user",
+            "content": _user_prompt(sentence, context=context, heading=heading, style=style),
+        },
+    ]
+
+    text = ""
+    used = chosen
+    last_error: Optional[LLMError] = None
+    for candidate in dict.fromkeys((chosen, *RETRY_MODELS)):
+        try:
+            raw = _complete(candidate, messages, wait)
+        except LLMError as exc:
+            # Free models come and go; move along the ladder.
+            if exc.code in (404, 429, 503):
+                log.info("model %s unavailable (%s); trying the next one", candidate, exc.code)
+                last_error = exc
+                continue
             raise
-    choices = (data or {}).get("choices") or []
-    if not choices:
-        raise LLMError("OpenRouter returned no explanation. Try again.")
-    message = choices[0].get("message") or {}
-    # Some free models (reasoning models) put output in `reasoning` not `content`.
-    text = str(message.get("content") or message.get("reasoning") or "")
-    text = _clean(text)
-    if len(text) < 20:
-        raise LLMError("The model returned an empty explanation. Try another free model.")
-    return {"text": text, "model": chosen, "style": style}
+        cleaned = _clean(raw)
+        if len(cleaned) >= 20 and _meta_score(cleaned) < 2:
+            text, used = cleaned, candidate
+            break
+        log.info(
+            "discarding %s output (%s chars, %s meta markers)",
+            candidate,
+            len(cleaned),
+            _meta_score(cleaned),
+        )
+
+    if not text:
+        if last_error is not None and last_error.code == 429:
+            raise LLMError(
+                "Every free model tried is rate-limiting right now. Wait a minute, "
+                "or add a little credit at openrouter.ai to raise the daily limit."
+            )
+        raise LLMError(
+            "The free models kept talking about the task instead of explaining it. "
+            "Pick another model in Settings → Teacher, then try again."
+        )
+    return {"text": text, "model": used, "style": style}
 
 
 def cache_path(doc_id: str):
@@ -345,6 +446,23 @@ def save_cache(doc_id: str, data: dict[str, Any]) -> None:
 
 def cache_key(sentence: str, style: str, model: str) -> str:
     raw = json.dumps(
-        {"s": sentence, "style": style, "model": model}, ensure_ascii=False, sort_keys=True
+        {"s": sentence, "style": style, "model": model, "v": PROMPT_VERSION},
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def lecture_key(text: str, style: str) -> str:
+    """Cache key for whole-part lectures.
+
+    Deliberately model-independent: free models come and go, and a student who
+    has already explained ten parts should not lose them because the model
+    picker moved. PROMPT_VERSION still invalidates output from older prompts.
+    """
+    raw = json.dumps(
+        {"s": text, "style": style, "lecture": 1, "v": PROMPT_VERSION},
+        ensure_ascii=False,
+        sort_keys=True,
     ).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:24]

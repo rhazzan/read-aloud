@@ -22,6 +22,8 @@ const state = {
   teacher: null,
   aside: null,
   asideUrls: new Map(),
+  playMode: 'readalong', // 'silent' | 'readalong' | 'explain'
+  guide: null, // whole-book study guide: parts, current part, build state
 };
 
 const audio = new Audio();
@@ -404,6 +406,7 @@ async function loadLibrary() {
 async function openDocument(docId, options = {}) {
   try {
     stopPlayback();
+    if (state.guide?.docId !== docId) state.guide = null;
     const data = await api(`/api/documents/${docId}?mode=${encodeURIComponent(state.mode)}`);
     state.doc = data.document;
     state.doc.summary = data.summary;
@@ -424,6 +427,7 @@ async function openDocument(docId, options = {}) {
     } else if (unit !== undefined) {
       setActiveSentence(resumeSentence, { scroll: false });
     }
+    if (state.playMode === 'explain') await openGuide();
     await loadLibrary();
   } catch (err) {
     toast(err.message, 'error');
@@ -831,12 +835,32 @@ function togglePlay() {
     toast('Open a document first.');
     return;
   }
+  if (state.playMode === 'silent') {
+    toast('Silent mode: no audio. Choose Read-along or Explain to listen.', 'ok');
+    return;
+  }
+  // The teacher's voice owns the transport whenever it is speaking: a sentence
+  // explanation and the whole-book lecture behave the same way here.
   if (state.aside?.active) {
     if (asideAudio.paused) asideAudio.play().then(() => setPlaying(true)).catch(() => {});
     else {
       asideAudio.pause();
       setPlaying(false);
     }
+    return;
+  }
+  if (state.playMode === 'explain') {
+    const guide = state.guide;
+    if (!guide?.parts.length) {
+      openGuide().then(() => playGuideFrom(0));
+      return;
+    }
+    if (guide.current >= 0) {
+      playGuideFrom(guide.current);
+      return;
+    }
+    const next = guide.parts.findIndex((part) => !part.played);
+    playGuideFrom(next < 0 ? 0 : next);
     return;
   }
   if (audio.paused) {
@@ -994,11 +1018,13 @@ function stopAside({ resume = true } = {}) {
   asideAudio.pause();
   if (!info) return;
   info.active = false;
-  if (!resume || !info.wasPlaying) {
-    state.aside = null;
+  state.aside = null;
+  if (info.guide) {
+    // A paused lecture never resumes the book behind it.
+    setPlaying(false);
     return;
   }
-  state.aside = null;
+  if (!resume || !info.wasPlaying) return;
   if (state.index !== info.resumeIndex) {
     playUnit(info.resumeIndex);
     return;
@@ -1066,6 +1092,11 @@ async function requestExplanation({ style = 'explain', force = false } = {}) {
     toast('Open a document first, then press Explain.');
     return;
   }
+  if (state.playMode === 'explain') {
+    // Explanations in this mode are the whole-book lecture, part by part.
+    const index = state.guide?.current >= 0 ? state.guide.current : 0;
+    return playGuideFrom(index);
+  }
   const sentenceIndex = activeSentenceIndex();
   if (sentenceIndex === null) {
     toast('There is no sentence to explain here.');
@@ -1085,7 +1116,12 @@ async function requestExplanation({ style = 'explain', force = false } = {}) {
       }),
     });
     showAside(data);
-    await playAside(data);
+    if (state.playMode === 'silent') {
+      hideAside();
+      toast('Silent mode: the explanation is ready, but audio is off. Choose Read-along to hear it.', 'ok');
+    } else {
+      await playAside(data);
+    }
   } catch (err) {
     toast(err.message, 'error');
   } finally {
@@ -1097,6 +1133,21 @@ asideAudio.addEventListener('ended', () => {
   const info = state.aside;
   if (!info) return;
   info.active = false;
+  if (info.guide) {
+    const guide = state.guide;
+    const body = $('#teacherAside');
+    if (body) body.classList.add('hidden');
+    if (guide?.parts[info.partIndex]) guide.parts[info.partIndex].played = true;
+    state.aside = null;
+    const next = info.partIndex + 1;
+    if (guide && next < guide.parts.length && state.playMode === 'explain') {
+      playGuideFrom(next);
+    } else {
+      setPlaying(false);
+      if (guide && next >= guide.parts.length) toast('That is the whole book explained.', 'ok');
+    }
+    return;
+  }
   if (!info.wasPlaying) {
     setPlaying(false);
     return;
@@ -1115,7 +1166,407 @@ asideAudio.addEventListener('error', () => {
 });
 
 
+/* ------------------------------------------- listening modes + study guide */
+
+const PLAY_MODES = ['silent', 'readalong', 'explain'];
+const PLAY_MODE_LABELS = { silent: 'Silent', readalong: 'Read-along', explain: 'Explain' };
+const PLAY_MODE_KEY = 'readaloud.playMode';
+const GUIDE_STATUS = {
+  idle: 'Not explained',
+  working: 'Explaining…',
+  ready: 'Ready',
+  error: 'Failed',
+};
+
+function storedPlayMode() {
+  try {
+    const saved = localStorage.getItem(PLAY_MODE_KEY);
+    if (PLAY_MODES.includes(saved)) return saved;
+  } catch {
+    /* private mode */
+  }
+  return 'readalong';
+}
+
+function setPlayMode(mode, { quiet = false } = {}) {
+  if (!PLAY_MODES.includes(mode)) return;
+  state.playMode = mode;
+  try {
+    localStorage.setItem(PLAY_MODE_KEY, mode);
+  } catch {
+    /* ignore */
+  }
+  const select = $('#modeSelect');
+  if (select) select.value = mode;
+  document.body.dataset.playMode = mode;
+
+  if (mode !== 'explain' && state.aside?.guide) stopAside({ resume: false });
+  if (mode === 'silent' && state.aside?.active) stopAside({ resume: false });
+
+  if (mode === 'explain') {
+    // The lecture owns the transport; the book waits until you ask to read.
+    if (!audio.paused) {
+      audio.pause();
+      setPlaying(false);
+    }
+    if (state.doc) openGuide();
+    else closeGuide();
+  } else {
+    closeGuide();
+  }
+
+  if (!quiet) {
+    const note =
+      mode === 'explain'
+        ? 'Explain mode: the teacher walks through the whole book, part by part.'
+        : mode === 'silent'
+          ? 'Silent mode: the text only, no audio.'
+          : 'Read-along mode: the book reads and highlights as it goes.';
+    toast(note, 'ok');
+  }
+}
+
+function guideParts() {
+  return state.guide?.parts || [];
+}
+
+function guideSay(message) {
+  const list = $('#guideList');
+  if (!list) return;
+  list.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'guide-empty';
+  box.textContent = message;
+  list.appendChild(box);
+}
+
+async function openGuide() {
+  const panel = $('#studyGuide');
+  if (!panel) return;
+  panel.classList.remove('hidden');
+  if (!state.doc) {
+    guideSay('Open a document and the teacher will walk through the whole thing here.');
+    return;
+  }
+  if (state.guide?.docId === state.doc.id) {
+    renderGuide();
+    return;
+  }
+  await loadGuide();
+}
+
+function closeGuide() {
+  $('#studyGuide')?.classList.add('hidden');
+}
+
+async function loadGuide() {
+  if (!state.doc) return;
+  guideSay('Splitting the book into parts…');
+  try {
+    const data = await api(`/api/teacher/${state.doc.id}/outline`);
+    state.guide = {
+      docId: state.doc.id,
+      parts: (data.parts || []).map((part) => ({
+        ...part,
+        status: part.cached && part.explanation ? 'ready' : 'idle',
+        explanation: part.explanation || '',
+        played: false,
+      })),
+      current: -1,
+      building: false,
+      stop: false,
+      model: data.model,
+    };
+    renderGuide();
+  } catch (err) {
+    state.guide = null;
+    guideSay(err.message);
+  }
+}
+
+function renderGuide() {
+  const list = $('#guideList');
+  if (!list) return;
+  if (!state.doc) {
+    guideSay('Open a document and the teacher will walk through the whole thing here.');
+    return;
+  }
+  const parts = guideParts();
+  if (!parts.length) {
+    guideSay('This document has no parts to explain yet.');
+    return;
+  }
+  list.innerHTML = '';
+  const cardTemplate = [];
+
+  for (const part of parts) {
+    const card = document.createElement('section');
+    card.className = 'guide-part';
+    card.dataset.part = String(part.index);
+
+    const head = document.createElement('header');
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'guide-part-title';
+    const num = document.createElement('span');
+    num.className = 'guide-part-num';
+    num.textContent = `Part ${part.index + 1}`;
+    const h3 = document.createElement('h3');
+    h3.textContent = part.title || 'Untitled part';
+    titleWrap.append(num, h3);
+
+    const tools = document.createElement('div');
+    tools.className = 'guide-part-tools';
+    const chip = document.createElement('span');
+    chip.className = 'guide-chip';
+    const explainBtn = document.createElement('button');
+    explainBtn.className = 'ghost small';
+    explainBtn.dataset.act = 'explain';
+    const playBtn = document.createElement('button');
+    playBtn.className = 'ghost small';
+    playBtn.dataset.act = 'play';
+    playBtn.textContent = 'Play';
+    tools.append(chip, explainBtn, playBtn);
+    head.append(titleWrap, tools);
+
+    const answer = document.createElement('p');
+    answer.className = 'guide-answer';
+
+    const source = document.createElement('details');
+    source.className = 'guide-source';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Text in the book';
+    const body = document.createElement('p');
+    body.textContent = part.text;
+    source.append(summary, body);
+
+    card.append(head, answer, source);
+    card.addEventListener('click', (event) => {
+      const act = event.target.closest('[data-act]')?.dataset.act;
+      if (act === 'explain') {
+        event.stopPropagation();
+        buildPart(part.index, { force: true });
+        return;
+      }
+      if (act === 'play') {
+        event.stopPropagation();
+        playGuideFrom(part.index);
+        return;
+      }
+      jumpToPart(part.index);
+    });
+    list.appendChild(card);
+    cardTemplate.push(part.index);
+  }
+
+  updateGuideHeader();
+  for (const index of cardTemplate) updateGuidePart(index);
+}
+
+function updateGuideHeader() {
+  const parts = guideParts();
+  const ready = parts.filter((p) => p.status === 'ready').length;
+  const headline = $('#guideHeadline');
+  const sub = $('#guideSub');
+  if (headline) headline.textContent = state.doc?.title || 'Study guide';
+  if (sub) {
+    const count = parts.length === 1 ? '1 part' : `${parts.length} parts`;
+    const explained = `${ready} of ${parts.length} explained`;
+    const name = state.guide?.model ? state.guide.model.split('/').pop().replace(':free', '') : '';
+    const who = name ? ` · teacher: ${name}` : '';
+    sub.textContent = `${count} · ${explained}${who}`;
+  }
+  updateGuideButtons();
+}
+
+function updateGuideButtons() {
+  const all = $('#btnGuideAll');
+  if (all) all.textContent = state.guide?.building ? 'Stop explaining' : 'Explain all parts';
+  const progress = $('#guideProgressWrap');
+  if (progress) progress.classList.toggle('hidden', !state.guide?.building);
+}
+
+function updateGuideProgress(done, total) {
+  const bar = $('#guideProgress');
+  if (bar) bar.style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+}
+
+function updateGuidePart(index) {
+  const part = guideParts()[index];
+  const card = $(`.guide-part[data-part="${index}"]`);
+  if (!part || !card) return;
+  card.classList.toggle('current', state.guide?.current === index);
+  card.classList.toggle('ready', part.status === 'ready');
+  card.classList.toggle('failed', part.status === 'error');
+  const chip = card.querySelector('.guide-chip');
+  if (chip) chip.textContent = GUIDE_STATUS[part.status] || part.status;
+  const answer = card.querySelector('.guide-answer');
+  if (answer) {
+    answer.textContent = part.explanation || part.error || '';
+    answer.classList.toggle('hidden', !part.explanation && !part.error);
+  }
+  const explainBtn = card.querySelector('[data-act="explain"]');
+  if (explainBtn) explainBtn.textContent = part.status === 'ready' ? 'Redo' : 'Explain';
+  const playBtn = card.querySelector('[data-act="play"]');
+  if (playBtn) playBtn.disabled = part.status === 'working';
+}
+
+async function buildPart(index, { force = false } = {}) {
+  const guide = state.guide;
+  const part = guide?.parts[index];
+  if (!part) return null;
+  if (part.status === 'working') return null;
+  part.status = 'working';
+  part.error = '';
+  updateGuidePart(index);
+  updateGuideHeader();
+  try {
+    const data = await api('/api/teacher/lecture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doc_id: guide.docId, part_index: index, force }),
+    });
+    guide.parts[index] = {
+      ...part,
+      ...data,
+      key: data.key || part.key,
+      explanation: data.text || '',
+      status: 'ready',
+      error: '',
+    };
+    if (data.model) guide.model = data.model;
+    updateGuidePart(index);
+    return guide.parts[index];
+  } catch (err) {
+    part.status = 'error';
+    part.error = err.message;
+    updateGuidePart(index);
+    return null;
+  } finally {
+    updateGuideHeader();
+  }
+}
+
+async function buildGuide() {
+  const guide = state.guide;
+  if (!guide?.parts.length) {
+    if (!state.doc) return;
+    await loadGuide();
+  }
+  const active = state.guide;
+  if (!active?.parts.length) return;
+  if (active.building) {
+    active.stop = true;
+    return;
+  }
+  active.building = true;
+  active.stop = false;
+  const total = active.parts.length;
+  let done = active.parts.filter((p) => p.status === 'ready').length;
+  updateGuideProgress(done, total);
+  updateGuideButtons();
+  for (const part of active.parts) {
+    if (active.stop) break;
+    if (part.status === 'ready' && part.explanation) continue;
+    const result = await buildPart(part.index, { force: false });
+    if (result) {
+      done += 1;
+      updateGuideProgress(done, total);
+    } else if (!active.stop) {
+      const message = part.error || 'The teacher could not explain that part.';
+      toast(message, 'error');
+      if (/rate-limit|every free model/i.test(message)) {
+        active.stop = true;
+        break;
+      }
+      // Free models can be slow or briefly unavailable: breathe, then continue.
+      await sleep(1500);
+    }
+  }
+  active.building = false;
+  active.stop = false;
+  updateGuideButtons();
+  updateGuideHeader();
+}
+
+function jumpToPart(index) {
+  const part = guideParts()[index];
+  if (!part || !state.guide) return;
+  state.guide.current = index;
+  const unit = state.sentenceToUnit.get(part.sentence_start);
+  if (unit !== undefined) {
+    setActiveUnit(unit);
+    setActiveSentence(part.sentence_start, { scroll: true });
+    savePosition();
+  } else {
+    setActiveSentence(part.sentence_start, { scroll: true });
+  }
+  guideParts().forEach((_, i) => updateGuidePart(i));
+}
+
+async function playGuideFrom(index) {
+  if (!state.guide?.parts.length) await loadGuide();
+  const guide = state.guide;
+  if (!guide?.parts.length) return;
+  const safe = Math.max(0, Math.min(index, guide.parts.length - 1));
+
+  if (state.playMode === 'silent') {
+    if (!guide.parts[safe].explanation) await buildPart(safe);
+    jumpToPart(safe);
+    toast('Silent mode: showing the explanation without audio.', 'ok');
+    return;
+  }
+
+  let part = guide.parts[safe];
+  if (!part.explanation) {
+    const gen = $('#generating');
+    if (gen) {
+      gen.hidden = false;
+      $('#generatingText').textContent = `Explaining part ${safe + 1} of ${guide.parts.length}…`;
+    }
+    const built = await buildPart(safe);
+    if (gen) gen.hidden = true;
+    if (!built) return;
+    part = guide.parts[safe];
+  }
+
+  jumpToPart(safe);
+  const gen = $('#generating');
+  if (gen) {
+    gen.hidden = false;
+    $('#generatingText').textContent = 'Preparing the teacher audio…';
+  }
+  try {
+    const url = await fetchAsideAudio(state.doc.id, part.key);
+    audio.pause();
+    state.aside = {
+      guide: true,
+      partIndex: safe,
+      key: part.key,
+      url,
+      wasPlaying: false,
+      resumeAt: 0,
+      resumeIndex: state.index,
+      active: true,
+    };
+    if (asideAudio.src !== url) asideAudio.src = url;
+    asideAudio.currentTime = 0;
+    asideAudio.playbackRate = Number($('#rateRange').value) || 1;
+    setPlaying(true);
+    await asideAudio.play().catch(() => {});
+  } catch (err) {
+    // The lecture text is still on the card; only the voice failed.
+    if (part.explanation) {
+      toast(`The explanation is on screen, but its audio failed: ${err.message}`, 'error');
+    } else {
+      toast(err.message, 'error');
+    }
+  } finally {
+    if (gen) gen.hidden = true;
+  }
+}
+
 /* ------------------------------------------------------------------ setup */
+
 
 async function loadSettings() {
   const data = await api('/api/settings');
@@ -1610,6 +2061,14 @@ function bind() {
   });
 
   $('#btnExplain').onclick = () => requestExplanation({ style: 'explain' });
+  $('#modeSelect').onchange = (event) => setPlayMode(event.target.value);
+  $('#btnGuideAll').onclick = () => buildGuide();
+  $('#btnGuidePlay').onclick = () => {
+    const parts = guideParts();
+    const next = parts.findIndex((part) => !part.played);
+    playGuideFrom(next < 0 ? 0 : next);
+  };
+  $('#btnGuideClose').onclick = () => setPlayMode('readalong');
   $('#btnAsideClose').onclick = () => {
     hideAside();
     stopAside({ resume: true });
@@ -1750,15 +2209,35 @@ function bind() {
 
   $('#btnPlay').onclick = togglePlay;
   $('#btnPrev').onclick = () => {
+    if (state.playMode === 'explain' && state.guide?.parts.length) {
+      playGuideFrom(Math.max(0, Math.max(0, state.guide.current) - 1));
+      return;
+    }
     if (audio.currentTime > 2.5) {
       audio.currentTime = 0;
       return;
     }
     playUnit(Math.max(0, state.index - 1));
   };
-  $('#btnNext').onclick = () => playUnit(Math.min(state.units.length - 1, state.index + 1));
-  $('#btnRepeatSentence').onclick = () => playUnit(state.index);
+  $('#btnNext').onclick = () => {
+    if (state.playMode === 'explain' && state.guide?.parts.length) {
+      playGuideFrom(Math.max(0, state.guide.current) + 1);
+      return;
+    }
+    playUnit(Math.min(state.units.length - 1, state.index + 1));
+  };
+  $('#btnRepeatSentence').onclick = () => {
+    if (state.playMode === 'explain' && state.guide?.parts.length) {
+      playGuideFrom(Math.max(0, state.guide.current));
+      return;
+    }
+    playUnit(state.index);
+  };
   $('#btnRepeatSection').onclick = () => {
+    if (state.playMode === 'explain' && state.guide?.parts.length) {
+      playGuideFrom(Math.max(0, state.guide.current));
+      return;
+    }
     const current = state.units[state.index];
     if (!current) return;
     const sectionStart = current.section;
@@ -1971,18 +2450,32 @@ function bind() {
       togglePlay();
     } else if (key === 'arrowright') {
       event.preventDefault();
-      playUnit(Math.min(state.units.length - 1, state.index + 1));
+      if (state.playMode === 'explain' && state.guide?.parts.length) {
+        playGuideFrom(Math.max(0, state.guide.current) + 1);
+      } else {
+        playUnit(Math.min(state.units.length - 1, state.index + 1));
+      }
     } else if (key === 'arrowleft') {
       event.preventDefault();
-      playUnit(Math.max(0, state.index - 1));
+      if (state.playMode === 'explain' && state.guide?.parts.length) {
+        playGuideFrom(Math.max(0, Math.max(0, state.guide.current) - 1));
+      } else {
+        playUnit(Math.max(0, state.index - 1));
+      }
     } else if (key === 'r') {
-      playUnit(state.index);
+      if (state.playMode === 'explain' && state.guide?.parts.length) {
+        playGuideFrom(Math.max(0, state.guide.current));
+      } else {
+        playUnit(state.index);
+      }
     } else if (key === 'e') {
       requestExplanation({ style: 'explain' });
     } else if (key === 'escape') {
       if (!$('#teacherAside')?.classList.contains('hidden')) {
         hideAside();
         stopAside({ resume: true });
+      } else if (state.playMode === 'explain') {
+        setPlayMode('readalong');
       }
     } else if (key === 'b') {
       $('#btnMark').click();
@@ -2014,6 +2507,7 @@ async function boot() {
   // The engine always has a default voice, so the pickers are usable before
   // VoiceStudio answers (and while the model is still downloading).
   fillVoices([]);
+  setPlayMode(storedPlayMode(), { quiet: true });
   refreshStatus();
   await loadSettings();
   await loadLibrary();

@@ -10,6 +10,7 @@ from the passage it is told to say so rather than invent a reason.
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Optional
 
@@ -29,6 +30,226 @@ STYLES: list[dict[str, str]] = [
 ]
 
 MAX_CACHE_ENTRIES = 400
+
+# The study guide explains the book in parts, not one sentence at a time.
+LECTURE_STYLE = "walkthrough"
+MAX_PART_CHARS = 1600
+MIN_PART_SENTENCES = 2
+
+
+def _save_entry(doc_id: str, key: str, entry: dict[str, Any]) -> None:
+    cache = llm.load_cache(doc_id)
+    cache[key] = entry
+    if len(cache) > MAX_CACHE_ENTRIES:
+        oldest = sorted(
+            cache.items(), key=lambda kv: float((kv[1] or {}).get("created") or 0)
+        )
+        for stale_key, _ in oldest[: len(cache) - MAX_CACHE_ENTRIES]:
+            cache.pop(stale_key, None)
+    llm.save_cache(doc_id, cache)
+
+
+def _section_titles(document: dict[str, Any]) -> dict[int, str]:
+    """Headings that are safe to show as part titles.
+
+    Extraction splits some headings across lines, leaving fragments like
+    "RULE NO" or "You either" that repeat for half the book. A fragment is
+    worse than quoting the part's opening words, so only well-formed headings
+    survive here.
+    """
+    titles: dict[int, str] = {}
+    for section in document.get("sections") or []:
+        try:
+            start = int(section.get("sentence_start", -1))
+        except Exception:
+            continue
+        title = str(section.get("title") or "").strip()
+        if not title or title.lower() == "beginning":
+            continue
+        looks_complete = len(title) >= 14 or len(title.split()) >= 3
+        if not looks_complete:
+            continue
+        titles[start] = title
+    return titles
+
+
+def _part(index: int, title: str, start: int, end: int, text: str) -> dict[str, Any]:
+    return {
+        "index": index,
+        "title": title or _title_from_text(text),
+        "sentence_start": start,
+        "sentence_end": end,
+        "text": text,
+        "words": len(text.split()),
+    }
+
+
+def _title_from_text(text: str) -> str:
+    """A short, readable label for a part that has no usable section heading.
+
+    Layout extraction splits some headings across lines, and long sections
+    repeat one heading for dozens of pages, so quoting the part's own opening
+    words is clearer than showing six cards all called "Watch them want to
+    defend".
+    """
+    flat = " ".join(text.split())
+    if not flat:
+        return "The book"
+    # Contact lines and URLs make poor labels.
+    words = [w for w in flat.split() if "@" not in w and "http" not in w.lower()]
+    flat = " ".join(words) or flat
+    first = re.split(r"(?<=[.!?])\s", flat, maxsplit=1)[0]
+    first = first.strip(" \t\"'“”‘’•-–—>→➔*#|")
+    if len(first) > 62:
+        cut = first.rfind(" ", 0, 62)
+        first = (first[: cut if cut > 20 else 62]).rstrip(" ,;:-—") + "…"
+    if len(first) < 4:
+        first = " ".join(flat.split()[:9])
+    return first[:70] or "The book"
+
+
+def _parts(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Split the book into lecture-sized parts, following section boundaries."""
+    sentences = document.get("sentences") or []
+    titles = _section_titles(document)
+    parts: list[dict[str, Any]] = []
+    buffer: list[str] = []
+    start: Optional[int] = None
+    end: Optional[int] = None
+
+    for position, sentence in enumerate(sentences):
+        text = str(sentence.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            index = int(sentence.get("i", position))
+        except Exception:
+            index = position
+        if start is None:
+            start = index
+        end = index
+        buffer.append(text)
+        joined = " ".join(buffer)
+        if len(joined) >= MAX_PART_CHARS and len(buffer) >= MIN_PART_SENTENCES:
+            parts.append(_part(len(parts), titles.get(start, ""), start, end, joined))
+            buffer, start, end = [], None, None
+
+    if buffer:
+        joined = " ".join(buffer)
+        if parts and len(joined) < 220 and len(buffer) < MIN_PART_SENTENCES:
+            previous = parts[-1]
+            previous["text"] = f"{previous['text']} {joined}".strip()
+            previous["sentence_end"] = end
+            previous["words"] = len(previous["text"].split())
+        else:
+            parts.append(_part(len(parts), titles.get(start, ""), start, end, joined))
+    return parts
+
+
+def _load_for_guide(doc_id: str) -> dict[str, Any]:
+    document = _load(doc_id)
+    if not document:
+        raise llm.LLMError("Document not found.", code=404)
+    cfg = load_config()
+    teacher = cfg.get("teacher") or {}
+    if not bool(teacher.get("enabled", True)):
+        raise llm.LLMError(
+            "The teacher is turned off. Turn it on in Settings → Teacher.", code=409
+        )
+    return document
+
+
+def outline(doc_id: str) -> dict[str, Any]:
+    """The whole-book study guide: parts plus whether each is already explained."""
+    document = _load_for_guide(doc_id)
+    model = llm._model(load_config())
+    cache = llm.load_cache(doc_id)
+    rows: list[dict[str, Any]] = []
+    writers: list[str] = []
+    for part in _parts(document):
+        key = llm.lecture_key(part["text"], LECTURE_STYLE)
+        entry = cache.get(key) if isinstance(cache.get(key), dict) else None
+        explained = str((entry or {}).get("text") or "").strip()
+        if explained and entry.get("model"):
+            writers.append(str(entry["model"]))
+        rows.append(
+            {
+                **part,
+                "key": key,
+                "cached": bool(explained),
+                "explanation": explained,
+                "model": str((entry or {}).get("model") or ""),
+            }
+        )
+    # Report who actually wrote what is already on screen, not the picker.
+    return {
+        "parts": rows,
+        "count": len(rows),
+        "model": writers[0] if writers else model,
+        "style": LECTURE_STYLE,
+    }
+
+
+def lecture(doc_id: str, part_index: int, *, force: bool = False) -> dict[str, Any]:
+    """Explain one whole part of the book, as a teacher walking through it."""
+    document = _load_for_guide(doc_id)
+    parts = _parts(document)
+    if not parts:
+        raise llm.LLMError("This document has nothing to teach yet.", code=400)
+    index = max(0, min(int(part_index), len(parts) - 1))
+    part = parts[index]
+    model = llm._model(load_config())
+    key = llm.lecture_key(part["text"], LECTURE_STYLE)
+    cache = llm.load_cache(doc_id)
+    entry = cache.get(key)
+    if not force and isinstance(entry, dict) and str(entry.get("text") or "").strip():
+        log.info("lecture cache hit %s:part %s", doc_id, index)
+        return {
+            "text": entry["text"],
+            "model": entry.get("model") or model,
+            "style": LECTURE_STYLE,
+            "cached": True,
+            "key": key,
+            "part_index": index,
+            "title": part["title"],
+            "sentence_start": part["sentence_start"],
+            "sentence_end": part["sentence_end"],
+            "audio_key": _audio_key(entry["text"]),
+        }
+
+    started = time.time()
+    result = llm.explain(part["text"], heading=part["title"], style=LECTURE_STYLE, model=model)
+    took = round(time.time() - started, 1)
+    log.info(
+        "lectured %s:part %s (%s words) with %s in %ss",
+        doc_id, index, part["words"], result["model"], took,
+    )
+    _save_entry(
+        doc_id,
+        key,
+        {
+            "text": result["text"],
+            "model": result["model"],
+            "style": LECTURE_STYLE,
+            "sentence_index": part["sentence_start"],
+            "part_index": index,
+            "created": time.time(),
+        },
+    )
+    return {
+        "text": result["text"],
+        "model": result["model"],
+        "style": LECTURE_STYLE,
+        "cached": False,
+        "took_s": took,
+        "key": key,
+        "part_index": index,
+        "title": part["title"],
+        "sentence_start": part["sentence_start"],
+        "sentence_end": part["sentence_end"],
+        "audio_key": _audio_key(result["text"]),
+    }
+
 
 
 def status() -> dict[str, Any]:
@@ -202,13 +423,7 @@ def explain(
         "sentence_index": ctx["index"],
         "created": time.time(),
     }
-    if len(cache) > MAX_CACHE_ENTRIES:
-        oldest = sorted(
-            cache.items(), key=lambda kv: float((kv[1] or {}).get("created") or 0)
-        )
-        for stale_key, _ in oldest[: len(cache) - MAX_CACHE_ENTRIES]:
-            cache.pop(stale_key, None)
-    llm.save_cache(doc_id, cache)
+    _save_entry(doc_id, explain_key, cache[explain_key])
 
     return {
         "text": result["text"],

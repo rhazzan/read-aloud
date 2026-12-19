@@ -93,6 +93,15 @@ def _call(
                     " Create a key with Text to Speech, Voices read and User read, "
                     "or turn Restrict Key off when creating it."
                 ) from exc
+            if "quota" in text.lower() or "character" in text.lower():
+                # ElevenLabs answers 401 (not 402) when the request would use
+                # more characters than the plan has left, so this is not a bad
+                # key: the key works, the account is simply out of characters.
+                raise ElevenLabsError(
+                    "ElevenLabs has no characters left for this text (" + text[:160] + "). "
+                    "Shorten the explanation, wait for the monthly reset, or use a "
+                    "local engine in Settings → Connection."
+                ) from exc
             raise ElevenLabsError(
                 "ElevenLabs rejected the API key. Check the key in Settings → Connection."
             ) from exc

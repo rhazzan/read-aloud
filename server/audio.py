@@ -104,6 +104,10 @@ def concat_wavs(parts: list[bytes]) -> bytes:
 
 
 class AudioEngine:
+    # How long a failed job is reported as failed before another request is
+    # allowed to retry it.
+    RETRY_COOLDOWN = 20.0
+
     def __init__(self) -> None:
         self._queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self._lock = threading.RLock()
@@ -143,7 +147,12 @@ class AudioEngine:
                 message = str(exc) or exc.__class__.__name__
                 log.warning("generation failed for %s: %s", key[:10], message)
                 with self._lock:
-                    self._states[key] = {"state": "error", "key": key, "error": message}
+                    self._states[key] = {
+                        "state": "error",
+                        "key": key,
+                        "error": message,
+                        "failed": time.time(),
+                    }
             finally:
                 with self._lock:
                     self._queued.discard(key)
@@ -250,9 +259,12 @@ class AudioEngine:
             if state and state.get("state") in ("queued", "running"):
                 return dict(state)
             if state and state.get("state") == "error":
-                # A retry is allowed after an error, but don't hot-loop: the
-                # next explicit request re-queues it.
-                pass
+                # Show the failure instead of retrying behind the user's back:
+                # a client that polls for audio would otherwise re-queue the
+                # same failing job every half second, forever.
+                age = time.time() - float(state.get("failed") or 0)
+                if age < self.RETRY_COOLDOWN:
+                    return dict(state)
             self._states[key] = {"state": "queued", "key": key, "queued": time.time()}
             if key in self._queued:
                 return dict(self._states[key])
