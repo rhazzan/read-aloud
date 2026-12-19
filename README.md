@@ -20,6 +20,24 @@ environment and installs the dependencies. It can also be started manually:
 No build step: the frontend is plain `web/app.js`, `web/index.html` and
 `web/styles.css`.
 
+### From any terminal
+
+Add this project's `bin/` folder to your PATH once. It contains two wrappers
+with the same name, so the command works in both shells:
+
+```powershell
+read_aloud-start          # PowerShell (and cmd)
+```
+
+```bash
+read_aloud-start          # Git Bash / WSL
+```
+
+Options: `--host ADDRESS`, `--port PORT`, `--reload`. Stop with Ctrl+C. The
+wrappers locate the project relative to themselves, so the command keeps
+working if the folder is moved. If the server is already running, the command
+prints its URL and exits instead of starting a second copy.
+
 ## Modes
 
 - **Silent** — text only, no audio.
